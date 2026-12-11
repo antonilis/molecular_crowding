@@ -45,9 +45,39 @@ class Data:
         eq_data['dG_exp_[kJ/mol]'] = - self.R * eq_data['T [K]'] * eq_data['K_uf [M]'].apply(
             lambda x: umath.log(x)) / 1000
 
+        eq_data = self.calculate_electrostatic_terms(eq_data)
         eq_data = self.calculate_volume_terms(eq_data)
 
         return eq_data
+
+    def calculate_electrostatic_terms(self, df):
+        """Free energies relative to the buffer of the same series (crowder wt% = 0).
+
+        ddG_elec = dG_Na(c_Na,eff) - dG_Na(c_Na,0) is split into the volume dilution of
+        the buffer, dG_Na(c_Na) - dG_Na(c_Na,0), and the PEG-Na+ binding,
+        dG_Na(c_Na,eff) - dG_Na(c_Na). The same term with kappa of the reference-friction
+        variant (SodiumComplexation.n_complexation_reference) gives the sensitivity band.
+        """
+        buffer = df['crowder wt. [%]'] == 0
+        dG_exp0 = df.loc[buffer].groupby('crowder')['dG_exp_[kJ/mol]'].first()
+        c_Na0 = df.loc[buffer].groupby('crowder')['Na conc. [mM]'].first()
+
+        dG_Na = self.SodiumDependencyObj.calculate_sodium_dG
+        dG_Na0 = df['crowder'].map(c_Na0).apply(lambda c: dG_Na([c])[0])
+
+        df['ddG_exp_[kJ/mol]'] = df['dG_exp_[kJ/mol]'] - df['crowder'].map(dG_exp0)
+        df['c_EO_[M]'] = df['concentration [M]'] * df['No_mono']
+
+        df['ddG_elec_[kJ/mol]'] = df['dG_Na_[kJ/mol]'] - dG_Na0
+        df['ddG_elec_dilution_[kJ/mol]'] = dG_Na(df['Na conc. [mM]'].astype(float)) - dG_Na0
+        df['ddG_elec_binding_[kJ/mol]'] = df['ddG_elec_[kJ/mol]'] - df['ddG_elec_dilution_[kJ/mol]']
+
+        kappa_ref = self.SodiumCrowderComplexationObj.n_complexation_reference
+        df['nBeta_ref_[1/M]'] = df['No_mono'] * kappa_ref
+        df['Na_free_ref_[mM]'] = self.calculate_free_ions(df, 'nBeta_ref_[1/M]', 'Na conc. [mM]', 'concentration [M]')
+        df['ddG_elec_ref_[kJ/mol]'] = dG_Na(df['Na_free_ref_[mM]']) - dG_Na0
+
+        return df
 
     def calculate_volume_terms(self, df):
         """Residual free energy, net interaction volume and the Hermans depletion line."""
@@ -60,8 +90,8 @@ class Data:
 
         df['xi_[nm]'] = uts.correlation_length(df['Rg_[nm]'], df['c/c*'])
 
-        # what is left after subtracting the electrostatic (Na+) term
-        df['rest_dG_[kJ/mol]'] = df['dG_exp_[kJ/mol]'] - df['dG_Na_[kJ/mol]']
+        # what is left after subtracting the electrostatic (Na+) term, relative to buffer
+        df['rest_dG_[kJ/mol]'] = df['ddG_exp_[kJ/mol]'] - df['ddG_elec_[kJ/mol]']
 
         # osmotic pressure, only where Cohen's equation of state is applied
         pi = ev.cohen_osmotic_pressure(df['mass_concentration_[g/mL]'], n_mono, df['T [K]'].astype(float))
@@ -76,6 +106,9 @@ class Data:
 
         # depletion (excluded volume) of Hermans: linear in monomolal, independent of M
         df['dG_Hermans_[kJ/mol]'] = self.Hermans.dG(df['monomolal_[mol/kg]'], df['T [K]'].astype(float), self.Na)
+
+        # what neither electrostatics nor depletion accounts for (PEG-DNA contact)
+        df['ddG_contact_[kJ/mol]'] = df['rest_dG_[kJ/mol]'] - df['dG_Hermans_[kJ/mol]']
 
         return df
 

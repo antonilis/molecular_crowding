@@ -19,6 +19,10 @@ class SodiumComplexation:
 
     # Smallest crowder whose fitted n*beta enters the kappa fit (see fit_n_complexation_slope).
     KAPPA_MIN_MW = 400
+    # Sensitivity variant of the free-Na+ friction (see analyze_raw_data).
+    REFERENCE_CROWDER = 'PEG200'
+    REFERENCE_FREE_COLUMN = 'D_Na_[um2/s] ref PEG200'
+    REFERENCE_BETA_COLUMN = 'n Beta ref PEG200 [1/M]'
 
     def __init__(self, path, calculate=True):
 
@@ -28,10 +32,13 @@ class SodiumComplexation:
         self.analyzed_data = None
         self.n_complexation = None
 
+        self.n_complexation_reference = None
+
         if calculate:
             self.read_data()
             self.analyze_raw_data()
-            self.fit_n_complexation_slope()
+            self.n_complexation = self.fit_n_complexation_slope()
+            self.n_complexation_reference = self.fit_n_complexation_slope(self.REFERENCE_BETA_COLUMN)
 
     def read_data(self):
 
@@ -107,7 +114,8 @@ class SodiumComplexation:
         model = self.model_for_fit(x, D_Na, D_crowder, alpha[0])
         return (model - y) / y_err
 
-    def equillibrium_constant_fit(self, df):
+    def equillibrium_constant_fit(self, df, free_column='D_Na_[um2/s] corr', out_column='n Beta [1/M]'):
+        """Fit n*beta of every crowder, with the free-Na+ diffusivity taken from free_column."""
         fit_results = {}
 
         for crowder in df['crowder'].unique():
@@ -131,7 +139,7 @@ class SodiumComplexation:
             # here rather than the single value measured in buffer. Using the buffer
             # value instead attributes the viscous slowdown to complexation and
             # overestimates n*beta.
-            D_Na = data['D_Na_[um2/s] corr'].values
+            D_Na = data[free_column].values
             D_crowder, _ = uts.get_float_uncertainty(data['D_crowder_uf_[um2/s]'])
 
             res = least_squares(
@@ -163,9 +171,11 @@ class SodiumComplexation:
 
         # The fitted value of a crowder is attached to all of its rows, including the
         # buffer row that was excluded from the fit itself.
-        for position, column in enumerate(
-            ['n Beta [1/M]', 'chi2', 'redchi2', 'R^2']
-        ):
+        columns = ['n Beta [1/M]', 'chi2', 'redchi2', 'R^2']
+        if out_column != 'n Beta [1/M]':
+            columns = [out_column] + [f'{c} {out_column}' for c in columns[1:]]
+
+        for position, column in enumerate(columns):
             df[column] = df['crowder'].map(
                 lambda name: fit_results[name][position]
                 if name in fit_results else np.nan
@@ -180,9 +190,24 @@ class SodiumComplexation:
 
         df = self.calculate_viscosity_correction(df)
 
-        self.analyzed_data = self.equillibrium_constant_fit(df)
+        df = self.equillibrium_constant_fit(df)
+
+        # Sensitivity variant, used only for the uncertainty band of the electrostatic
+        # term: free Na+ feels the friction it feels in PEG 200 at the same wt%
+        # (PEG 200 does not bind Na+: it slows down exactly like the crowder itself).
+        df[self.REFERENCE_FREE_COLUMN] = self.reference_free_diffusivity(df, self.REFERENCE_CROWDER)
+        df = self.equillibrium_constant_fit(df, self.REFERENCE_FREE_COLUMN, self.REFERENCE_BETA_COLUMN)
+
+        self.analyzed_data = df
 
         return self.analyzed_data
+
+    def reference_free_diffusivity(self, df, reference):
+        """Measured D_Na in the reference crowder, interpolated to the wt% of every row."""
+        ref = df[df['crowder'] == reference].sort_values('wt_%')
+        wt_ref = np.concatenate([[0.0], ref['wt_%'].to_numpy(dtype=float)])
+        D_ref = np.concatenate([[self.D_Na0], ref['D_Na_[um2/s]'].to_numpy(dtype=float)])
+        return np.interp(df['wt_%'].to_numpy(dtype=float), wt_ref, D_ref)
 
 
     def fit_points_and_curve(self, crowder, n_points=500):
@@ -214,7 +239,7 @@ class SodiumComplexation:
 
         return wt, np.asarray(y), np.asarray(y_err), wt_curve, D_curve, n_beta
 
-    def fit_n_complexation_slope(self):
+    def fit_n_complexation_slope(self, beta_column='n Beta [1/M]'):
         """Coupling per monomer kappa from n*beta = kappa * N, a line through zero.
 
         Only PEG with M >= KAPPA_MIN_MW enter the fit. For EG and PEG 200 the
@@ -228,17 +253,15 @@ class SodiumComplexation:
             self.analyzed_data
             .drop_duplicates('crowder')
             .loc[lambda d: d['MW_[g/mol]'] >= self.KAPPA_MIN_MW]
-            .dropna(subset=['n Beta [1/M]'])
+            .dropna(subset=[beta_column])
         )
 
         x = per_crowder['No_mono'].to_numpy(dtype=float)
-        y, y_err = uts.get_float_uncertainty(per_crowder['n Beta [1/M]'])
+        y, y_err = uts.get_float_uncertainty(per_crowder[beta_column])
 
         # weighted least squares through zero
         weights = 1 / y_err ** 2
         a = np.sum(weights * x * y) / np.sum(weights * x ** 2)
         a_err = np.sqrt(1 / np.sum(weights * x ** 2))
 
-        self.n_complexation = unc.ufloat(a, a_err)
-
-        return self.n_complexation
+        return unc.ufloat(a, a_err)
