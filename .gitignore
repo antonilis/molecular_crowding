@@ -30,3 +30,6 @@ Thumbs.db
 
 # Papers collected while writing. Not ours to redistribute.
 /literature/
+
+# Manuscript and SI text: a separate repository (Overleaf sync), cloned here.
+/manuscript/

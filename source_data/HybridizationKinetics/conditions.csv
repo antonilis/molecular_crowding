@@ -1,0 +1,3 @@
+file,crowder,crowder wt. [%],donor [nM],acceptor [nM],note
+kinetics_DNA_DNA_in_EGly_40%wt.csv,EGly,40,10,500,
+kinetics_DNA_DNA_in_PEG35000_40%wt.csv,PEG35000,40,10,200,UNVERIFIED: the original analysis comment says donor 25 nM and acceptor 500 nM; these values reproduce the rate constant reported so far
