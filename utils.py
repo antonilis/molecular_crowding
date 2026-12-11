@@ -217,6 +217,18 @@ def crowders_properties():
 df = crowders_properties()
 
 
+# Exponent of the correlation length, beta = nu / (3 nu - 1) with the Flory nu = 3/5.
+# This is the value with which the nanoviscosity parameters a and b of
+# Wisniewska et al., Polymer 55, 4651 (2014), doi:10.1016/j.polymer.2014.07.029, Eq. (4),
+# were obtained, so every use of xi in the project takes it from here.
+XI_EXPONENT = 0.75
+
+
+def correlation_length(Rg, c_over_cstar):
+    """Correlation length (mesh size) xi = Rg * (c/c*)^(-3/4), in the units of Rg."""
+    return Rg * c_over_cstar ** (-XI_EXPONENT)
+
+
 
 
 

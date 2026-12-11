@@ -17,6 +17,9 @@ import numpy as np
 
 class SodiumComplexation:
 
+    # Smallest crowder whose fitted n*beta enters the kappa fit (see fit_n_complexation_slope).
+    KAPPA_MIN_MW = 400
+
     def __init__(self, path, calculate=True):
 
         self.path = path
@@ -75,30 +78,24 @@ class SodiumComplexation:
 
     def calculate_viscosity_correction(self, df):
 
-        # Calculations taken from: http://dx.doi.org/10.1016/j.polymer.2014.07.029
-        
-        # average diffusion coefficient of the peg
+        # Nanoviscosity of Wisniewska et al., Polymer 55, 4651 (2014),
+        # doi:10.1016/j.polymer.2014.07.029: eta/eta0 = exp[b (R_eff/xi)^a],
+        # with a = 1.29 below and a = 0.78 above the entanglement onset R_eff = xi.
+
+        # hydrodynamic radius of free sodium, from its diffusivity in buffer
         rh = uts.calculate_hydrodynamic_radius(self.D_Na0)
 
         b = 1.75
 
-        df['ksi'] = df['Rg_[nm]'] * (df['mass concentration [g/cm3]'] / df['c*_[g/cm3]']) ** (-0.75)
-        df['Reff'] = ((df['Rh_[nm]'] ** 2 * rh ** 2) / (df['Rh_[nm]'] ** 2 + rh ** 2)) ** (0.5)
+        df['ksi'] = uts.correlation_length(
+            df['Rg_[nm]'], df['mass concentration [g/cm3]'] / df['c*_[g/cm3]']
+        )
+        df['Reff'] = np.sqrt(df['Rh_[nm]'] ** 2 * rh ** 2 / (df['Rh_[nm]'] ** 2 + rh ** 2))
 
-        def viscosity_correction(row):
+        ratio = df['Reff'] / df['ksi']
+        a = np.where(ratio < 1, 1.29, 0.78)
 
-            Reff = ((row['Rh_[nm]'] ** 2 * rh ** 2) / (row['Rh_[nm]'] ** 2 + rh ** 2)) ** (0.5)
-
-            critical_point = Reff / row['ksi']
-
-            if critical_point < 1:
-                a = 1.29
-            else:
-                a = 0.78
-
-            return self.D_Na0 / np.exp(b * (Reff / row['ksi']) ** a)
-
-        df['D_Na_[um2/s] corr'] = df.apply(viscosity_correction, axis=1)
+        df['D_Na_[um2/s] corr'] = self.D_Na0 / np.exp(b * ratio ** a)
 
         return df
 
@@ -188,20 +185,60 @@ class SodiumComplexation:
         return self.analyzed_data
 
 
+    def fit_points_and_curve(self, crowder, n_points=500):
+        """Points used in the n*beta fit of one crowder and the smooth model curve.
+
+        Returns (wt, D_Na_measured, D_Na_err, wt_curve, D_curve, n_beta). The curve uses
+        the fitted n*beta of the processor; between the measured points the corrected
+        free-Na+ diffusivity is interpolated and the crowder diffusivity is described by
+        an exponential in wt%.
+        """
+        data = self.analyzed_data[self.analyzed_data['crowder'] == crowder]
+        data = data[
+            (data['concentration [M]'].astype(float) > 0)
+            & (data['wt_%'].astype(float) > 0)
+        ].sort_values('wt_%')
+
+        wt = data['wt_%'].to_numpy(dtype=float)
+        c = data['concentration [M]'].to_numpy(dtype=float)
+        y, y_err = uts.get_float_uncertainty(data['D_Na_uf_[um2/s]'])
+        D_crowder, _ = uts.get_float_uncertainty(data['D_crowder_uf_[um2/s]'])
+        n_beta = data['n Beta [1/M]'].iloc[0]
+
+        a, b, k, _ = uts.exponential_fit_with_r_squared(wt, D_crowder)
+        wt_curve = np.linspace(wt.min(), wt.max(), n_points)
+        c_curve = wt_curve / np.mean(wt / c)
+        D_Na_free = np.interp(wt_curve, wt, data['D_Na_[um2/s] corr'].to_numpy(dtype=float))
+        D_curve = self.model_for_fit(c_curve, D_Na_free, uts.exponential_model(wt_curve, a, b, k),
+                                     n_beta.nominal_value)
+
+        return wt, np.asarray(y), np.asarray(y_err), wt_curve, D_curve, n_beta
+
     def fit_n_complexation_slope(self):
+        """Coupling per monomer kappa from n*beta = kappa * N, a line through zero.
 
-        x = np.array(self.analyzed_data['No_mono'].unique())
-        y, y_err = uts.get_float_uncertainty(self.analyzed_data['n Beta [1/M]'].unique())
+        Only PEG with M >= KAPPA_MIN_MW enter the fit. For EG and PEG 200 the
+        nanoviscosity formula underestimates the friction felt by free Na+ (Na+ slows
+        down exactly like the crowder itself, which gives n*beta close to zero), so
+        their fitted n*beta is a remnant of the correction, not coupling. Their
+        coupling is taken from the line, kappa * N, like that of every other crowder.
+        """
 
+        per_crowder = (
+            self.analyzed_data
+            .drop_duplicates('crowder')
+            .loc[lambda d: d['MW_[g/mol]'] >= self.KAPPA_MIN_MW]
+            .dropna(subset=['n Beta [1/M]'])
+        )
 
-        # doing linear with with y errors
+        x = per_crowder['No_mono'].to_numpy(dtype=float)
+        y, y_err = uts.get_float_uncertainty(per_crowder['n Beta [1/M]'])
+
+        # weighted least squares through zero
         weights = 1 / y_err ** 2
         a = np.sum(weights * x * y) / np.sum(weights * x ** 2)
         a_err = np.sqrt(1 / np.sum(weights * x ** 2))
 
-        n_uf = unc.ufloat(a, a_err)
+        self.n_complexation = unc.ufloat(a, a_err)
 
-        self.n_complexation = n_uf
-
-        return n_uf
-
+        return self.n_complexation

@@ -1,11 +1,11 @@
 from source_data_processors.reacting_probes_equillibrium_constants import EquillibriumConstants
 from source_data_processors.sodium_crowder_complexation_constant import SodiumComplexation
 from source_data_processors.sodium_dependency import SodiumDependency
+from source_data_processors import effective_volume as ev
 from ssDNA_parameters import ssDNAParameters
 from uncertainties import umath
-
-
-# TODO: dodaj tutaj liczenie ciśnienia osmotycznego PI z eksperymentu
+import numpy as np
+import utils as uts
 
 
 class Data:
@@ -24,6 +24,7 @@ class Data:
         self.SodiumCrowderComplexationObj = SodiumComplexation(source_complexation_data_path) # Here are calculation regarding the sodium complexation
         self.ssDNA_dimensions = ssDNAParameters(13)  # Here are ssDNA WCM size parameters, for 13 bp
         self.SodiumDependencyObj = SodiumDependency(source_sodium_dep) # Here we read how the ssDNA eq. const. depends on the sodium concentration
+        self.Hermans = ev.HermansExcludedVolume(13)  # depletion (excluded volume) model for the 13-bp duplex
 
         self.data = self.process_data()
 
@@ -44,7 +45,39 @@ class Data:
         eq_data['dG_exp_[kJ/mol]'] = - self.R * eq_data['T [K]'] * eq_data['K_uf [M]'].apply(
             lambda x: umath.log(x)) / 1000
 
+        eq_data = self.calculate_volume_terms(eq_data)
+
         return eq_data
+
+    def calculate_volume_terms(self, df):
+        """Residual free energy, net interaction volume and the Hermans depletion line."""
+
+        wt = df['crowder wt. [%]'].astype(float)
+        n_mono = df['No_mono'].astype(float)
+
+        # mol EO per kg water
+        df['monomolal_[mol/kg]'] = wt / (100 - wt) * 1000 / df['MW_[g/mol]'] * n_mono
+
+        df['xi_[nm]'] = uts.correlation_length(df['Rg_[nm]'], df['c/c*'])
+
+        # what is left after subtracting the electrostatic (Na+) term
+        df['rest_dG_[kJ/mol]'] = df['dG_exp_[kJ/mol]'] - df['dG_Na_[kJ/mol]']
+
+        # osmotic pressure, only where Cohen's equation of state is applied
+        pi = ev.cohen_osmotic_pressure(df['mass_concentration_[g/mL]'], n_mono, df['T [K]'].astype(float))
+        df['pi_[Pa]'] = np.where(
+            (df['MW_[g/mol]'] >= ev.OSMOTIC_MIN_MW) & (wt > 0), pi, np.nan
+        )
+
+        df['Veff_[nm3]'] = ev.effective_interaction_volume(df['rest_dG_[kJ/mol]'], df['pi_[Pa]'], self.Na)
+        df['V_eff/(Rg xi RgssDNA)_[nm]'] = df['Veff_[nm3]'] / (
+            df['Rg_[nm]'] * df['xi_[nm]'] * self.ssDNA_dimensions.ssDNA_parameters['Rg_nm']
+        )
+
+        # depletion (excluded volume) of Hermans: linear in monomolal, independent of M
+        df['dG_Hermans_[kJ/mol]'] = self.Hermans.dG(df['monomolal_[mol/kg]'], df['T [K]'].astype(float), self.Na)
+
+        return df
 
 
 if __name__ == '__main__':
